@@ -1,0 +1,55 @@
+name: Build & Release Windows Binary
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Run unit tests
+        run: cargo test --verbose
+
+      - name: Build release binary (x86_64-pc-windows-msvc)
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Run simulation benchmark smoke test
+        run: .\target\x86_64-pc-windows-msvc\release\turbodisk.exe bench-sim --seek-us 500
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $stage = "dist\TurboDisk-win-x64"
+          New-Item -ItemType Directory -Force -Path "$stage\scripts" | Out-Null
+          Copy-Item "target\x86_64-pc-windows-msvc\release\turbodisk.exe" "$stage\"
+          Copy-Item "scripts\*.ps1" "$stage\scripts\"
+          Copy-Item "README.md" "$stage\"
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\TurboDisk-win-x64.zip" -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TurboDisk-win-x64
+          path: dist/TurboDisk-win-x64.zip
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/TurboDisk-win-x64.zip

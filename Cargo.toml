@@ -1,0 +1,44 @@
+[package]
+name = "turbodisk"
+version = "0.1.0"
+edition = "2021"
+authors = ["zhongzhaorui"]
+description = "Ultra-light, high-performance Windows HDD block-level cache accelerator (WNBD + S3-FIFO + Multi-Stream Sequential Bypass)"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/alexzhong233/TurboDisk"
+readme = "README.md"
+
+[dependencies]
+anyhow = "1.0"
+thiserror = "2.0"
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+parking_lot = "0.12"
+crc32fast = "1.4"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+ctrlc = "3.4"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Registry",
+    "Win32_Security",
+    "Win32_Devices_DeviceAndDriverInstallation",
+] }
+
+[dev-dependencies]
+tempfile = "3.14"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

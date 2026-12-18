@@ -1,0 +1,8 @@
+/target
+Cargo.lock
+*.pdb
+*.log
+*.dat
+*.idx
+.DS_Store
+Thumbs.db
