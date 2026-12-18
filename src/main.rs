@@ -26,8 +26,9 @@ use turbodisk::frontend::ActiveFrontend;
     about = "Ultra-light Windows HDD block cache accelerator (WNBD + S3-FIFO + Game-Update Sequential Bypass)"
 )]
 struct Cli {
+    /// Leave empty (double-click) to launch the beginner-friendly GUI window
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -125,9 +126,15 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::List => cmd_list(),
-        Commands::Doctor => cmd_doctor(),
-        Commands::Start {
+        None => {
+            // Double-clicked with no CLI arguments: launch GUI and hide console window on Windows.
+            #[cfg(windows)]
+            hide_console_window_if_standalone();
+            turbodisk::gui::run_gui()
+        }
+        Some(Commands::List) => cmd_list(),
+        Some(Commands::Doctor) => cmd_doctor(),
+        Some(Commands::Start {
             disk,
             l1_mib,
             l2_dir,
@@ -138,7 +145,7 @@ fn main() -> Result<()> {
             seq_read_kib,
             seq_write_kib,
             reset_l2_if_untrusted,
-        } => {
+        }) => {
             let cfg = CacheConfig {
                 block_size: block_kib * 1024,
                 l1_size_mib: l1_mib,
@@ -152,8 +159,8 @@ fn main() -> Result<()> {
             };
             cmd_start(disk, cfg, reset_l2_if_untrusted)
         }
-        Commands::Online { disk } => cmd_online(disk),
-        Commands::BenchSim { seek_us } => cmd_bench_sim(seek_us),
+        Some(Commands::Online { disk }) => cmd_online(disk),
+        Some(Commands::BenchSim { seek_us }) => cmd_bench_sim(seek_us),
     }
 }
 
@@ -443,6 +450,16 @@ fn cmd_bench_sim(seek_us: u64) -> Result<()> {
     engine.shutdown()?;
     let _ = std::fs::remove_dir_all(&tmp_dir);
     Ok(())
+}
+
+#[cfg(windows)]
+fn hide_console_window_if_standalone() {
+    extern "system" {
+        fn FreeConsole() -> i32;
+    }
+    unsafe {
+        let _ = FreeConsole();
+    }
 }
 
 #[cfg(windows)]

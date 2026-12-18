@@ -23,48 +23,31 @@
   - 正常退出时落盘带 `CRC32` + 容器身份戳 + 源盘脱机状态 + SMART 写入基线的 `CLEAN` 账本；
   - 若异常断电或源盘被外部系统联机修改，下次启动会拒绝加载脏账本（可显式重建）。
 
-## Windows 开箱即用指南
+## Windows 小白开箱即用指南（双击图形界面）
 
-### 1. 获取可执行文件
-- 直接在 GitHub Actions / Releases 下载最新编译好的 `TurboDisk-win-x64.zip` 解压即可（含 `turbodisk.exe` 和 `scripts/`）。
-- 或在 Windows 本机安装 Rust 后执行：`cargo build --release`。
+### 1. 下载解压
+直接到本仓库右侧 **Releases** 下载 `TurboDisk-win-x64.zip` 解压到任意文件夹（内含单个 `turbodisk.exe` + 驱动安装脚本）。
 
-### 2. 安装签名版 WNBD 驱动（Win10 1809+ / Win11 强烈推荐）
-右键以**管理员身份**打开 PowerShell，运行：
-```powershell
-.\scripts\install-wnbd.ps1
-```
-脚本会自动检测 Windows 版本，并引导安装 Cloudbase 官方微软签名版 WNBD 驱动（支持 Secure Boot，无需开启测试模式），装完后会自动把 `libwnbd.dll` 复制到 `turbodisk.exe` 同目录。
+### 2. 双击运行 `turbodisk.exe`
+- 程序自带管理员提权清单，双击后在系统弹窗点「**是**」即可打开**中文图形界面**（无黑框）。
+- 如果顶部提示「未检测到 WNBD 高速驱动」：
+  - **Win10 1809+ / Win11（推荐）**：直接点界面里的「**下载签名版 WNBD 驱动**」（或运行 `scripts\install-wnbd.ps1`），装完重开程序即可获得最低延迟内核直通模式；
+  - **老版本 Windows 或不想装驱动**：不用管，直接点启动，会自动使用内置兼容模式（回环 iSCSI）。
 
-随后运行体检确认就绪：
-```powershell
-.\turbodisk.exe doctor
-```
+### 3. 三步完成加速（以 8TB 氦气盘为例）
+1. **选硬盘**：在列表中勾选你的 8T 机械盘（系统盘和分页文件盘会自动锁死保护，防止误点）。
+2. **调参数（也可直接用默认值）**：
+   - **L1 内存加速**：默认开启 **4 GB**（无需 SSD 也能用纯内存极速加速热数据）；
+   - **L2 固态缓存（可选）**：勾选后点「**选择 SSD 文件夹**」选一个固态盘目录，重启后依然保留热数据；
+   - **🎮 游戏更新防污染保护**：默认开启，Steam/游戏更新和大文件拷贝自动旁路，不冲垮热缓存、不伤 SSD。
+3. **点「🚀 一键开始加速」**：几秒后打开「此电脑」，原盘符照常出现，界面会实时显示缓存命中率与游戏更新旁路统计。
+4. **安全退出**：点「**⏹ 停止加速**」或直接关窗口即可优雅落盘（纯内存加速会自动把硬盘恢复联机；开了 L2 缓存时会保持脱机以防外部篡改，如需还原点列表旁的「**恢复联机**」即可）。
 
-### 3. 查看物理盘并启动加速（以 8TB 氦气盘为例）
-```powershell
-# 1) 查看所有物理盘号、扇区格式 (512n/512e/4Kn) 与安全状态
-.\turbodisk.exe list
+---
 
-# 2) 启动加速（假设 8T 盘是 Disk 1，用 4GB 内存做 L1，SSD 上的 C:\TurboDiskCache 做 64GB L2）
-.\turbodisk.exe start `
-  --disk 1 `
-  --l1-mib 4096 `
-  --l2-dir C:\TurboDiskCache `
-  --l2-mib 65536 `
-  --block-kib 64 `
-  --frontend auto `
-  --threads 16
-```
-> 也可以直接编辑 `scripts\start-8t-example.ps1` 中的 `$DiskNumber` 和 `$L2CacheDir` 后右键管理员运行。
+## 高级：命令行（CLI）用法
 
-### 4. 优雅停止与归还硬盘
-- 在运行窗口按 **`Ctrl+C`** 即可优雅卸载虚拟盘并提交 `CLEAN` L2 账本。
-- **仅使用 L1 时**：停止后会自动把物理盘重新联机还给 Windows。
-- **启用 L2 时**：停止后物理盘会保持脱机（确保离线期间不被其他程序修改，从而跨重启安全复用 L2）。如需直接还给 Windows，运行：
-  ```powershell
-  .\turbodisk.exe online --disk 1
-  ```
+保留完整 CLI 子命令供自动化/脚本使用：
 
 ## 本地模拟压测（跨平台）
 
