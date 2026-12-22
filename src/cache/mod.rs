@@ -90,6 +90,11 @@ impl CacheEngine {
         let info = source.info();
         let disk_size = info.size_bytes;
         let block_size = config.block_size.max(info.physical_sector_size as usize);
+        if !block_size.is_power_of_two() || block_size < 4096 || block_size > 1024 * 1024 {
+            return Err(TurboError::InvalidConfig(format!(
+                "effective block_size must be power of two in [4096, 1048576], got {block_size}"
+            )));
+        }
 
         let l1 = S3FifoCache::new(config.l1_block_capacity());
         let detector = MultiStreamDetector::new(
