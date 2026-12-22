@@ -219,7 +219,6 @@ fn candidate_dll_paths() -> Vec<PathBuf> {
     if let Ok(pf) = std::env::var("ProgramFiles") {
         paths.push(PathBuf::from(pf).join("Ceph").join("bin").join("libwnbd.dll"));
     }
-    paths.push(PathBuf::from("libwnbd.dll"));
     paths
 }
 
@@ -320,16 +319,48 @@ extern "C" fn wnbd_on_read(
     let Some(ctx) = (unsafe { get_ctx(disk, None) }) else {
         return;
     };
-    let offset = block_address.saturating_mul(ctx.sector_size);
-    let len = (block_count as usize).saturating_mul(ctx.sector_size as usize);
-
     let mut rsp: WNBD_IO_RESPONSE = unsafe { zeroed() };
     rsp.RequestHandle = request_handle;
     rsp.RequestType = WNBD_REQ_TYPE_READ;
 
+    let Some(offset) = block_address.checked_mul(ctx.sector_size) else {
+        unsafe {
+            (ctx.lib.set_sense)(&mut rsp.Status, SCSI_SENSE_ILLEGAL_REQUEST, 0x21);
+            (ctx.lib.send_response)(disk, &rsp, null_mut(), 0);
+        }
+        return;
+    };
+    let Some(len) = (block_count as usize).checked_mul(ctx.sector_size as usize) else {
+        unsafe {
+            (ctx.lib.set_sense)(&mut rsp.Status, SCSI_SENSE_ILLEGAL_REQUEST, 0x21);
+            (ctx.lib.send_response)(disk, &rsp, null_mut(), 0);
+        }
+        return;
+    };
+    let Ok(len_u32) = u32::try_from(len) else {
+        unsafe {
+            (ctx.lib.set_sense)(&mut rsp.Status, SCSI_SENSE_ILLEGAL_REQUEST, 0x21);
+            (ctx.lib.send_response)(disk, &rsp, null_mut(), 0);
+        }
+        return;
+    };
+    if len == 0 {
+        unsafe {
+            (ctx.lib.send_response)(disk, &rsp, null_mut(), 0);
+        }
+        return;
+    }
+    if buffer.is_null() {
+        unsafe {
+            (ctx.lib.set_sense)(&mut rsp.Status, SCSI_SENSE_ILLEGAL_REQUEST, 0x24);
+            (ctx.lib.send_response)(disk, &rsp, null_mut(), 0);
+        }
+        return;
+    }
+
     let slice = unsafe { std::slice::from_raw_parts_mut(buffer as *mut u8, len) };
     let send_len = match ctx.engine.read(offset, slice) {
-        Ok(()) => len as u32,
+        Ok(()) => len_u32,
         Err(e) => {
             tracing::error!(offset, len, error = %e, "WNBD read error");
             unsafe { (ctx.lib.set_sense)(&mut rsp.Status, SCSI_SENSE_MEDIUM_ERROR, 0x11) };
@@ -353,12 +384,37 @@ extern "C" fn wnbd_on_write(
     let Some(ctx) = (unsafe { get_ctx(disk, None) }) else {
         return;
     };
-    let offset = block_address.saturating_mul(ctx.sector_size);
-    let len = (block_count as usize).saturating_mul(ctx.sector_size as usize);
-
     let mut rsp: WNBD_IO_RESPONSE = unsafe { zeroed() };
     rsp.RequestHandle = request_handle;
     rsp.RequestType = WNBD_REQ_TYPE_WRITE;
+
+    let Some(offset) = block_address.checked_mul(ctx.sector_size) else {
+        unsafe {
+            (ctx.lib.set_sense)(&mut rsp.Status, SCSI_SENSE_ILLEGAL_REQUEST, 0x21);
+            (ctx.lib.send_response)(disk, &rsp, null_mut(), 0);
+        }
+        return;
+    };
+    let Some(len) = (block_count as usize).checked_mul(ctx.sector_size as usize) else {
+        unsafe {
+            (ctx.lib.set_sense)(&mut rsp.Status, SCSI_SENSE_ILLEGAL_REQUEST, 0x21);
+            (ctx.lib.send_response)(disk, &rsp, null_mut(), 0);
+        }
+        return;
+    };
+    if len == 0 {
+        unsafe {
+            (ctx.lib.send_response)(disk, &rsp, null_mut(), 0);
+        }
+        return;
+    }
+    if buffer.is_null() {
+        unsafe {
+            (ctx.lib.set_sense)(&mut rsp.Status, SCSI_SENSE_ILLEGAL_REQUEST, 0x24);
+            (ctx.lib.send_response)(disk, &rsp, null_mut(), 0);
+        }
+        return;
+    }
 
     let slice = unsafe { std::slice::from_raw_parts(buffer as *const u8, len) };
     if let Err(e) = ctx.engine.write(offset, slice) {
@@ -516,8 +572,9 @@ impl WnbdSession {
             )));
         }
 
+        let cname = std::ffi::CString::new(instance_name.clone())
+            .map_err(|e| TurboError::Wnbd(format!("invalid instance name: {e}")))?;
         let mut vdisk_num = 0u32;
-        let cname = std::ffi::CString::new(instance_name.clone()).unwrap();
         let poll_rc = unsafe {
             (lib.poll_disk_number)(cname.as_ptr(), 1, 0, 10_000, 200, &mut vdisk_num)
         };

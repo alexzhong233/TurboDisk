@@ -68,7 +68,7 @@ impl Drop for AlignedBuf {
 /// Round `value` up to a multiple of `align` (must be power of two).
 #[inline]
 pub const fn align_up(value: usize, align: usize) -> usize {
-    (value + align - 1) & !(align - 1)
+    value.saturating_add(align - 1) & !(align - 1)
 }
 
 /// Round `value` down to a multiple of `align` (must be power of two).
@@ -80,5 +80,5 @@ pub const fn align_down_u64(value: u64, align: u64) -> u64 {
 /// Round `value` up to a multiple of `align` (must be power of two).
 #[inline]
 pub const fn align_up_u64(value: u64, align: u64) -> u64 {
-    (value + align - 1) & !(align - 1)
+    value.saturating_add(align - 1) & !(align - 1)
 }
