@@ -17,6 +17,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 const BHS_LEN: usize = 48;
+const MAX_PDU_DATA_LEN: usize = 16 * 1024 * 1024;
+const MAX_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
 
 // iSCSI Initiator opcodes (masked with 0x3F)
 const OP_NOP_OUT: u8 = 0x00;
@@ -60,20 +62,24 @@ impl IscsiFallbackSession {
                     iqn = %iqn_clone,
                     "Loopback iSCSI fallback target listening on 127.0.0.1:{port}"
                 );
+                let mut conn_handles: Vec<JoinHandle<()>> = Vec::new();
                 while !stop_clone.load(Ordering::Relaxed) {
+                    conn_handles.retain(|h| !h.is_finished());
                     match listener.accept() {
                         Ok((stream, addr)) => {
                             let _ = stream.set_nodelay(true);
                             let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                             let eng = Arc::clone(&engine);
                             let stop_c = Arc::clone(&stop_clone);
                             let iqn = iqn_clone.clone();
                             tracing::info!(%addr, "iSCSI initiator connected");
-                            let _ = thread::spawn(move || {
+                            let h = thread::spawn(move || {
                                 if let Err(e) = handle_connection(stream, eng, &iqn, port, stop_c) {
                                     tracing::debug!("iSCSI connection closed: {e}");
                                 }
                             });
+                            conn_handles.push(h);
                         }
                         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(25));
@@ -83,6 +89,9 @@ impl IscsiFallbackSession {
                             thread::sleep(Duration::from_millis(100));
                         }
                     }
+                }
+                for h in conn_handles {
+                    let _ = h.join();
                 }
             })
             .map_err(|e| TurboError::Iscsi(e.to_string()))?;
@@ -118,8 +127,19 @@ fn read_pdu(stream: &mut TcpStream) -> std::io::Result<([u8; BHS_LEN], Vec<u8>)>
     stream.read_exact(&mut bhs)?;
     let ahs_len = (bhs[4] as usize) * 4;
     let data_len = ((bhs[5] as usize) << 16) | ((bhs[6] as usize) << 8) | (bhs[7] as usize);
+    if data_len > MAX_PDU_DATA_LEN {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("iSCSI PDU data length {data_len} exceeds limit {MAX_PDU_DATA_LEN}"),
+        ));
+    }
     let pad = (4 - (data_len % 4)) % 4;
-    let total = ahs_len + data_len + pad;
+    let total = ahs_len
+        .checked_add(data_len)
+        .and_then(|v| v.checked_add(pad))
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "iSCSI PDU length overflow")
+        })?;
     let mut payload = vec![0u8; total];
     if total > 0 {
         stream.read_exact(&mut payload)?;
@@ -157,7 +177,16 @@ fn handle_connection(
     let mut exp_cmd_sn: u32 = 0;
 
     while !stop_flag.load(Ordering::Relaxed) {
-        let (bhs, data) = read_pdu(&mut stream)?;
+        let (bhs, data) = match read_pdu(&mut stream) {
+            Ok(v) => v,
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::TimedOut
+                    || e.kind() == std::io::ErrorKind::WouldBlock =>
+            {
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         let opcode = bhs[0] & 0x3F;
         let itt = u32::from_be_bytes(bhs[16..20].try_into().unwrap());
         let cmd_sn = u32::from_be_bytes(bhs[24..28].try_into().unwrap());
@@ -334,16 +363,24 @@ fn handle_scsi_cmd(
                     u32::from_be_bytes(cdb[10..14].try_into().unwrap()) as usize,
                 )
             };
-            let byte_len = count * (sector_size as usize);
+            let Some(offset) = lba.checked_mul(sector_size) else {
+                return send_scsi_rsp(stream, itt, stat_sn, exp_cmd_sn, 0x02);
+            };
+            let Some(byte_len) = count.checked_mul(sector_size as usize) else {
+                return send_scsi_rsp(stream, itt, stat_sn, exp_cmd_sn, 0x02);
+            };
+            if byte_len > MAX_TRANSFER_BYTES {
+                return send_scsi_rsp(stream, itt, stat_sn, exp_cmd_sn, 0x02);
+            }
             let mut buf = vec![0u8; byte_len];
-            match engine.read(lba * sector_size, &mut buf) {
+            match engine.read(offset, &mut buf) {
                 Ok(()) => send_data_in_with_status(stream, itt, stat_sn, exp_cmd_sn, &buf)?,
                 Err(_) => send_scsi_rsp(stream, itt, stat_sn, exp_cmd_sn, 0x02)?,
             }
         }
         0x2A | 0x8A => {
             // WRITE (10 / 16) — immediate / single-PDU path
-            let (lba, _count) = if scsi_op == 0x2A {
+            let (lba, count) = if scsi_op == 0x2A {
                 (
                     u32::from_be_bytes(cdb[2..6].try_into().unwrap()) as u64,
                     u16::from_be_bytes(cdb[7..9].try_into().unwrap()) as usize,
@@ -354,7 +391,24 @@ fn handle_scsi_cmd(
                     u32::from_be_bytes(cdb[10..14].try_into().unwrap()) as usize,
                 )
             };
-            let status = if engine.write(lba * sector_size, imm_data).is_ok() {
+            let Some(offset) = lba.checked_mul(sector_size) else {
+                return send_scsi_rsp(stream, itt, stat_sn, exp_cmd_sn, 0x02);
+            };
+            let Some(byte_len) = count.checked_mul(sector_size as usize) else {
+                return send_scsi_rsp(stream, itt, stat_sn, exp_cmd_sn, 0x02);
+            };
+            // Refuse partial/non-immediate multi-PDU writes rather than silently returning GOOD
+            // and truncating data until Data-Out/R2T assembly is implemented.
+            if byte_len != imm_data.len() {
+                tracing::warn!(
+                    lba,
+                    expected_bytes = byte_len,
+                    imm_bytes = imm_data.len(),
+                    "Rejecting incomplete/multi-PDU iSCSI WRITE to prevent silent data loss"
+                );
+                return send_scsi_rsp(stream, itt, stat_sn, exp_cmd_sn, 0x02);
+            }
+            let status = if engine.write(offset, imm_data).is_ok() {
                 0
             } else {
                 0x02
