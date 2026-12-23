@@ -418,7 +418,10 @@ impl L2Store {
             }
         }
 
-        let expected_len = 52 + count * 12;
+        let expected_len = count
+            .checked_mul(12)
+            .and_then(|n| n.checked_add(52))
+            .ok_or_else(|| "ledger entry count overflow".to_string())?;
         if body.len() != expected_len {
             return Err("ledger entry length mismatch".to_string());
         }
