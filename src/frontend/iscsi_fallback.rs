@@ -190,7 +190,8 @@ fn handle_connection(
         let opcode = bhs[0] & 0x3F;
         let itt = u32::from_be_bytes(bhs[16..20].try_into().unwrap());
         let cmd_sn = u32::from_be_bytes(bhs[24..28].try_into().unwrap());
-        if cmd_sn >= exp_cmd_sn {
+        // RFC 3720 serial number arithmetic (RFC 1982) for wrapping 32-bit CmdSN.
+        if (cmd_sn.wrapping_sub(exp_cmd_sn) as i32) >= 0 {
             exp_cmd_sn = cmd_sn.wrapping_add(1);
         }
 
@@ -239,6 +240,7 @@ fn handle_connection(
                 rbhs[16..20].copy_from_slice(&itt.to_be_bytes());
                 rbhs[20..24].copy_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
                 rbhs[24..28].copy_from_slice(&stat_sn.to_be_bytes());
+                stat_sn = stat_sn.wrapping_add(1);
                 rbhs[28..32].copy_from_slice(&exp_cmd_sn.to_be_bytes());
                 rbhs[32..36].copy_from_slice(&exp_cmd_sn.wrapping_add(64).to_be_bytes());
                 write_pdu(&mut stream, &mut rbhs, &data)?;
@@ -249,6 +251,7 @@ fn handle_connection(
                 rbhs[1] = 0x80;
                 rbhs[16..20].copy_from_slice(&itt.to_be_bytes());
                 rbhs[24..28].copy_from_slice(&stat_sn.to_be_bytes());
+                stat_sn = stat_sn.wrapping_add(1);
                 rbhs[28..32].copy_from_slice(&exp_cmd_sn.to_be_bytes());
                 rbhs[32..36].copy_from_slice(&exp_cmd_sn.wrapping_add(64).to_be_bytes());
                 write_pdu(&mut stream, &mut rbhs, &[])?;
@@ -328,7 +331,8 @@ fn handle_scsi_cmd(
             let mut resp = [0u8; 8];
             resp[0..4].copy_from_slice(&lba32.to_be_bytes());
             resp[4..8].copy_from_slice(&(sector_size as u32).to_be_bytes());
-            send_data_in_with_status(stream, itt, stat_sn, exp_cmd_sn, &resp)?;
+            let n = expected_len.min(resp.len());
+            send_data_in_with_status(stream, itt, stat_sn, exp_cmd_sn, &resp[..n])?;
         }
         0x9E if (cdb[1] & 0x1F) == 0x10 => {
             // READ CAPACITY (16) — required for >2TB (e.g. 8TB helium HDD)

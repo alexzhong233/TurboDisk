@@ -17,7 +17,7 @@ use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
@@ -288,17 +288,23 @@ struct CallbackContext {
     sector_size: u64,
 }
 
+static ACTIVE_LIB: OnceLock<Arc<WnbdLibrary>> = OnceLock::new();
+
+fn active_lib() -> Option<&'static WnbdLibrary> {
+    ACTIVE_LIB.get().map(Arc::as_ref)
+}
+
 unsafe fn get_ctx<'a>(disk: PWNBD_DISK, lib_hint: Option<&WnbdLibrary>) -> Option<&'a CallbackContext> {
     // We store Box<CallbackContext> raw pointer in WNBD_DISK->Context.
-    // Note: WNBD_DISK first two fields are `HANDLE Handle; PVOID Context;` on x64/x86.
-    // Using the exported WnbdGetUserContext when available is even safer.
+    // Prefer the exported WnbdGetUserContext when available.
     let mut ptr: *mut c_void = null_mut();
     if let Some(lib) = lib_hint {
         if (lib.get_user_context)(disk, &mut ptr) == 0 && !ptr.is_null() {
             return Some(&*(ptr as *const CallbackContext));
         }
     }
-    // Direct offset fallback: HANDLE (usize) followed by PVOID Context.
+    // Documented fallback if WnbdGetUserContext is unavailable or fails:
+    // WNBD_DISK's first two fields are `HANDLE Handle; PVOID Context;` on x64/x86.
     let slots = disk as *const *mut c_void;
     let ctx_ptr = *slots.add(1);
     if ctx_ptr.is_null() {
@@ -316,7 +322,7 @@ extern "C" fn wnbd_on_read(
     block_count: u32,
     _fua: u8,
 ) {
-    let Some(ctx) = (unsafe { get_ctx(disk, None) }) else {
+    let Some(ctx) = (unsafe { get_ctx(disk, active_lib()) }) else {
         return;
     };
     let mut rsp: WNBD_IO_RESPONSE = unsafe { zeroed() };
@@ -381,7 +387,7 @@ extern "C" fn wnbd_on_write(
     block_count: u32,
     _fua: u8,
 ) {
-    let Some(ctx) = (unsafe { get_ctx(disk, None) }) else {
+    let Some(ctx) = (unsafe { get_ctx(disk, active_lib()) }) else {
         return;
     };
     let mut rsp: WNBD_IO_RESPONSE = unsafe { zeroed() };
@@ -433,7 +439,7 @@ extern "C" fn wnbd_on_flush(
     _block_address: u64,
     _block_count: u32,
 ) {
-    let Some(ctx) = (unsafe { get_ctx(disk, None) }) else {
+    let Some(ctx) = (unsafe { get_ctx(disk, active_lib()) }) else {
         return;
     };
     let mut rsp: WNBD_IO_RESPONSE = unsafe { zeroed() };
@@ -456,7 +462,7 @@ extern "C" fn wnbd_on_unmap(
     descriptors: *const WNBD_UNMAP_DESCRIPTOR,
     count: u32,
 ) {
-    let Some(ctx) = (unsafe { get_ctx(disk, None) }) else {
+    let Some(ctx) = (unsafe { get_ctx(disk, active_lib()) }) else {
         return;
     };
     let mut rsp: WNBD_IO_RESPONSE = unsafe { zeroed() };
@@ -549,6 +555,8 @@ impl WnbdSession {
             sector_size: sector_size as u64,
         });
         let ctx_raw = Box::into_raw(ctx_box);
+
+        let _ = ACTIVE_LIB.set(Arc::clone(&lib));
 
         let mut disk: PWNBD_DISK = null_mut();
         let rc = unsafe { (lib.create)(&props, &iface, ctx_raw as *mut c_void, &mut disk) };
