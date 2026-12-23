@@ -17,7 +17,7 @@ use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock};
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
@@ -288,10 +288,10 @@ struct CallbackContext {
     sector_size: u64,
 }
 
-static ACTIVE_LIB: RwLock<Option<Arc<WnbdLibrary>>> = RwLock::new(None);
+static ACTIVE_LIB: OnceLock<Arc<WnbdLibrary>> = OnceLock::new();
 
-fn active_lib() -> Option<Arc<WnbdLibrary>> {
-    ACTIVE_LIB.read().ok().and_then(|g| g.clone())
+fn active_lib() -> Option<&'static WnbdLibrary> {
+    ACTIVE_LIB.get().map(Arc::as_ref)
 }
 
 unsafe fn get_ctx<'a>(disk: PWNBD_DISK, lib_hint: Option<&WnbdLibrary>) -> Option<&'a CallbackContext> {
@@ -322,8 +322,7 @@ extern "C" fn wnbd_on_read(
     block_count: u32,
     _fua: u8,
 ) {
-    let lib = active_lib();
-    let Some(ctx) = (unsafe { get_ctx(disk, lib.as_deref()) }) else {
+    let Some(ctx) = (unsafe { get_ctx(disk, active_lib()) }) else {
         return;
     };
     let mut rsp: WNBD_IO_RESPONSE = unsafe { zeroed() };
@@ -388,8 +387,7 @@ extern "C" fn wnbd_on_write(
     block_count: u32,
     _fua: u8,
 ) {
-    let lib = active_lib();
-    let Some(ctx) = (unsafe { get_ctx(disk, lib.as_deref()) }) else {
+    let Some(ctx) = (unsafe { get_ctx(disk, active_lib()) }) else {
         return;
     };
     let mut rsp: WNBD_IO_RESPONSE = unsafe { zeroed() };
@@ -441,8 +439,7 @@ extern "C" fn wnbd_on_flush(
     _block_address: u64,
     _block_count: u32,
 ) {
-    let lib = active_lib();
-    let Some(ctx) = (unsafe { get_ctx(disk, lib.as_deref()) }) else {
+    let Some(ctx) = (unsafe { get_ctx(disk, active_lib()) }) else {
         return;
     };
     let mut rsp: WNBD_IO_RESPONSE = unsafe { zeroed() };
@@ -465,8 +462,7 @@ extern "C" fn wnbd_on_unmap(
     descriptors: *const WNBD_UNMAP_DESCRIPTOR,
     count: u32,
 ) {
-    let lib = active_lib();
-    let Some(ctx) = (unsafe { get_ctx(disk, lib.as_deref()) }) else {
+    let Some(ctx) = (unsafe { get_ctx(disk, active_lib()) }) else {
         return;
     };
     let mut rsp: WNBD_IO_RESPONSE = unsafe { zeroed() };
@@ -560,19 +556,12 @@ impl WnbdSession {
         });
         let ctx_raw = Box::into_raw(ctx_box);
 
-        if let Ok(mut active) = ACTIVE_LIB.write() {
-            *active = Some(Arc::clone(&lib));
-        }
+        let _ = ACTIVE_LIB.set(Arc::clone(&lib));
 
         let mut disk: PWNBD_DISK = null_mut();
         let rc = unsafe { (lib.create)(&props, &iface, ctx_raw as *mut c_void, &mut disk) };
         if rc != 0 || disk.is_null() {
             unsafe { drop(Box::from_raw(ctx_raw)) };
-            if let Ok(mut active) = ACTIVE_LIB.write() {
-                if matches!(active.as_ref(), Some(a) if Arc::ptr_eq(a, &lib)) {
-                    *active = None;
-                }
-            }
             return Err(TurboError::Wnbd(format!(
                 "WnbdCreate failed with Win32 error {rc}"
             )));
@@ -585,11 +574,6 @@ impl WnbdSession {
                 (lib.stop_dispatcher)(disk, &rm_opts);
                 (lib.close)(disk);
                 drop(Box::from_raw(ctx_raw));
-            }
-            if let Ok(mut active) = ACTIVE_LIB.write() {
-                if matches!(active.as_ref(), Some(a) if Arc::ptr_eq(a, &lib)) {
-                    *active = None;
-                }
             }
             return Err(TurboError::Wnbd(format!(
                 "WnbdStartDispatcher failed with Win32 error {start_rc}"
@@ -648,11 +632,6 @@ impl WnbdSession {
                 drop(Box::from_raw(self.ctx_raw));
             }
             self.ctx_raw = null_mut();
-        }
-        if let Ok(mut active) = ACTIVE_LIB.write() {
-            if matches!(active.as_ref(), Some(a) if Arc::ptr_eq(a, &self.lib)) {
-                *active = None;
-            }
         }
     }
 }
