@@ -1,6 +1,6 @@
 [package]
 name = "turbodisk"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 authors = ["zhongzhaorui"]
 description = "Ultra-light, high-performance Windows HDD block-level cache accelerator with beginner-friendly GUI (WNBD + S3-FIFO + Multi-Stream Sequential Bypass)"
